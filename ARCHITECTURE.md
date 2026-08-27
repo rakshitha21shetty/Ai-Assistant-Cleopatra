@@ -1,11 +1,13 @@
 # Cleopatra Assistant — Architecture & Concepts Deep Dive
 
 This document explains, end-to-end, what happens when a user sends a message,
-and the reasoning behind every technique used in this codebase: LangChain vs.
-LangGraph, the agent design, MCP, the RAG/chunking pipeline, the caching used,
-and the retrieval/search method. It's written to be a standalone reference —
-you shouldn't need to read the source to follow it, though file references are
-included so you can jump straight to the relevant code.
+and the reasoning behind every technique used in this codebase: what an LLM
+is and which one this project uses, LangChain vs. LangGraph, what an agent
+harness is and which one this project uses, the agent design, MCP, the
+RAG/chunking pipeline, the caching used, and the retrieval/search method.
+It's written to be a standalone reference — you shouldn't need to read the
+source to follow it, though file references are included so you can jump
+straight to the relevant code.
 
 > Scope note: this describes what's actually implemented in this repo, not a
 > generic best-practices list. Where the project deliberately does **not** use
@@ -18,18 +20,20 @@ included so you can jump straight to the relevant code.
 
 1. [High-level architecture](#1-high-level-architecture)
 2. [End-to-end request flow (diagram)](#2-end-to-end-request-flow-diagram)
-3. [LangChain — what it is, how it's used here](#3-langchain--what-it-is-how-its-used-here)
-4. [LangGraph — what it is, how it differs from LangChain, how it's used here](#4-langgraph--what-it-is-how-it-differs-from-langchain-how-its-used-here)
-5. [The agentic design of this project](#5-the-agentic-design-of-this-project)
-6. [MCP (Model Context Protocol)](#6-mcp-model-context-protocol)
-7. [RAG pipeline: loading, chunking, embeddings, retrieval](#7-rag-pipeline-loading-chunking-embeddings-retrieval)
-8. [Search strategy — why not BM25 / hybrid search](#8-search-strategy--why-not-bm25--hybrid-search)
-9. [Caching techniques actually used in this project](#9-caching-techniques-actually-used-in-this-project)
-10. [Guardrails (safety layer)](#10-guardrails-safety-layer)
-11. [Conversation memory](#11-conversation-memory)
-12. [Supporting pieces: Calendar OAuth, weather API, invoices, eval harness](#12-supporting-pieces-calendar-oauth-weather-api-invoices-eval-harness)
-13. [Tech stack reference](#13-tech-stack-reference)
-14. [Possible future improvements](#14-possible-future-improvements)
+3. [What is an LLM — and which one does this project use?](#3-what-is-an-llm--and-which-one-does-this-project-use)
+4. [LangChain — what it is, how it's used here](#4-langchain--what-it-is-how-its-used-here)
+5. [LangGraph — what it is, how it differs from LangChain, how it's used here](#5-langgraph--what-it-is-how-it-differs-from-langchain-how-its-used-here)
+6. [What is an "agent harness" — and what does this project use as one?](#6-what-is-an-agent-harness--and-what-does-this-project-use-as-one)
+7. [The agentic design of this project](#7-the-agentic-design-of-this-project)
+8. [MCP (Model Context Protocol)](#8-mcp-model-context-protocol)
+9. [RAG pipeline: loading, chunking, embeddings, retrieval](#9-rag-pipeline-loading-chunking-embeddings-retrieval)
+10. [Search strategy — why not BM25 / hybrid search](#10-search-strategy--why-not-bm25--hybrid-search)
+11. [Caching techniques actually used in this project](#11-caching-techniques-actually-used-in-this-project)
+12. [Guardrails (safety layer)](#12-guardrails-safety-layer)
+13. [Conversation memory](#13-conversation-memory)
+14. [Supporting pieces: Calendar OAuth, weather API, invoices, eval harness](#14-supporting-pieces-calendar-oauth-weather-api-invoices-eval-harness)
+15. [Tech stack reference](#15-tech-stack-reference)
+16. [Possible future improvements](#16-possible-future-improvements)
 
 ---
 
@@ -99,11 +103,11 @@ flowchart TD
     O -->|answers directly| P["Final AIMessage"]
 
     O -->|"calls a tool"| Q{"which tool / agent?"}
-    Q -->|"qa: search_local_documents"| R1["FAISS similarity_search(question, k=4)<br/>over cached vector_store/ index<br/>(dense embedding search, see §7)"]
+    Q -->|"qa: search_local_documents"| R1["FAISS similarity_search(question, k=4)<br/>over cached vector_store/ index<br/>(dense embedding search, see §9)"]
     Q -->|"qa: search_web (fallback)"| R2["Wikipedia summary,<br/>else DuckDuckGo text search<br/>(4s hard timeout)"]
     Q -->|"supermarket: search_menu / add_to_cart / ..."| R3["Plain Python functions over<br/>in-memory MENU + session cart"]
-    Q -->|"reminder: add_reminder"| R4["tools/calendar_tools.py<br/>Google Calendar OAuth2 (see §12)"]
-    Q -->|"weather: get_weather"| R5["MCP client → stdio subprocess →<br/>mcp_server.py (FastMCP) →<br/>tools/weather_tools.py → Open-Meteo API<br/>(see §6)"]
+    Q -->|"reminder: add_reminder"| R4["tools/calendar_tools.py<br/>Google Calendar OAuth2 (see §14)"]
+    Q -->|"weather: get_weather"| R5["MCP client → stdio subprocess →<br/>mcp_server.py (FastMCP) →<br/>tools/weather_tools.py → Open-Meteo API<br/>(see §8)"]
 
     R1 --> O
     R2 --> O
@@ -137,11 +141,55 @@ Key things this diagram makes explicit:
 - **The weather path is structurally different under the hood** (goes out to
   a separate OS process over stdio via MCP) but looks identical from the
   ReAct loop's point of view — it's just another tool with a name and a
-  docstring. That's the point of MCP (see §6).
+  docstring. That's the point of MCP (see §8).
 
 ---
 
-## 3. LangChain — what it is, how it's used here
+## 3. What is an LLM — and which one does this project use?
+
+A **Large Language Model (LLM)** is a neural network (almost always a
+Transformer) trained on huge amounts of text to predict the next token in a
+sequence. That one training objective, at large enough scale, turns out to
+produce a model that can follow instructions, hold a conversation, summarize
+text, and — the capability this entire project is built around — decide
+*which function/tool to call and with what arguments* when it's given a
+description of the tools available to it (see §7, "agentic design"). An LLM
+on its own is stateless and its knowledge is frozen at training time; nearly
+everything else in this app (tools, RAG, memory, guardrails) exists
+specifically to work around those two limits — giving it fresh, real
+information (RAG over `data/`, live web search, a live weather API) and
+letting it actually *take actions* (add to a cart, create a calendar event)
+that plain text generation can't do by itself.
+
+**Which LLM this project actually uses:** it's provider-agnostic by design.
+`get_llm()` in [`config.py`](config.py) builds one LangChain chat-model
+object from whichever provider `LLM_PROVIDER` selects in `.env`, and every
+agent uses that same object without knowing or caring which underlying model
+it is:
+
+| `LLM_PROVIDER` | Model class | Default model | Configured via |
+|---|---|---|---|
+| `openrouter` | `ChatOpenAI`, pointed at OpenRouter's OpenAI-compatible API | `minimax/minimax-m3:free` (falls back to `meta-llama/llama-3.1-8b-instruct:free` if `OPENROUTER_MODEL` is unset) | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` in `.env` |
+| `gemini` | `ChatGoogleGenerativeAI` | `gemini-3.6-flash` | `GOOGLE_API_KEY`, `GEMINI_MODEL` in `.env` |
+
+Both are constructed with `temperature=0.2` (low — this app needs reliable
+tool-calling and consistent answers, not creative variety), a 20-second
+timeout, and 2 retries. Only one provider needs a key configured at a time;
+**both are free-tier models, chosen specifically so the whole project runs
+at zero ongoing cost.** See [`.env.example`](.env.example) for the exact
+variables to set.
+
+**One LLM instance, two different jobs.** The same shared client
+(`get_shared_llm()` in [`agents/orchestrator.py`](agents/orchestrator.py))
+is used both to actually answer the user — inside whichever agent's ReAct
+loop handled the message — *and* as the safety classifier in the guardrail
+layer (§12). It's one model doing double duty as both the "worker" and a
+cheap "judge," rather than paying for/running a second model just for
+moderation.
+
+---
+
+## 4. LangChain — what it is, how it's used here
 
 **LangChain** is a framework of composable building blocks for LLM apps:
 chat-model wrappers (so the same code can call OpenAI, Gemini, OpenRouter,
@@ -157,7 +205,7 @@ In this project, LangChain supplies:
 | `ChatOpenAI` / `ChatGoogleGenerativeAI` | [`config.py`](config.py) | Wraps whichever free LLM provider (OpenRouter or Gemini) is configured, behind one common interface |
 | `@tool` decorator | every file in [`tools/`](tools/) | Turns Python functions (`search_menu`, `get_weather`, `search_local_documents`, `add_reminder`, ...) into callable tools with an auto-generated schema from the docstring/type hints |
 | `HuggingFaceEmbeddings` | [`tools/qa_tools.py`](tools/qa_tools.py) | Wraps the local `sentence-transformers/all-MiniLM-L6-v2` embedding model |
-| `RecursiveCharacterTextSplitter` | [`tools/qa_tools.py`](tools/qa_tools.py) | Splits loaded documents into chunks before embedding (see §7) |
+| `RecursiveCharacterTextSplitter` | [`tools/qa_tools.py`](tools/qa_tools.py) | Splits loaded documents into chunks before embedding (see §9) |
 | `FAISS` vector store wrapper | [`tools/qa_tools.py`](tools/qa_tools.py) | In-process similarity search index over the embedded chunks |
 | `HumanMessage` / `AIMessage` / `SystemMessage` | [`agents/agent_factory.py`](agents/agent_factory.py) | Typed chat message objects passed into the agent |
 
@@ -166,7 +214,7 @@ reasons or loops. That's LangGraph's job.
 
 ---
 
-## 4. LangGraph — what it is, how it differs from LangChain, how it's used here
+## 5. LangGraph — what it is, how it differs from LangChain, how it's used here
 
 **LangGraph** is a lower-level orchestration library (built by the same team,
 on top of LangChain's primitives) for building an agent's control flow as an
@@ -217,7 +265,49 @@ ecosystem.
 
 ---
 
-## 5. The agentic design of this project
+## 6. What is an "agent harness" — and what does this project use as one?
+
+An **agent harness** is the surrounding runtime that actually *runs* an
+LLM-based agent — everything that isn't the model weights themselves. A
+model only ever does one raw thing: take a list of messages in, produce one
+message out. A harness is what turns that single call into an actual
+multi-step, tool-using agent — feeding it the right tools and system prompt,
+executing whichever tool it asks for, feeding the result back in, deciding
+when to stop looping, and carrying memory across turns. Separately, an
+**evaluation harness** is the piece of infrastructure that drives an agent
+with fixed inputs and checks the outputs, so you can tell whether a change
+broke something.
+
+This project has one of each, at two different layers:
+
+1. **The runtime agent harness** — `agent_factory.run_agent()`
+   ([`agents/agent_factory.py`](agents/agent_factory.py)), built on top of
+   LangGraph's `create_react_agent` (§5). This is the scaffolding that:
+   loads stored conversation history and turns it plus the new message into
+   a proper message list, hands the LLM its tools and system prompt, runs
+   the tool-call loop via LangGraph until the model produces a final answer,
+   normalizes that answer into plain text, and writes the new turn back into
+   session memory (§13). Every one of the four agents is *the same LLM* run
+   through *this same harness*, differing only in tool list and system
+   prompt — the harness is exactly why each agent file
+   ([`agents/qa_agent.py`](agents/qa_agent.py), etc.) is barely 20 lines
+   long: it's just a prompt plus a list of tools handed to a shared runner.
+2. **The evaluation harness** — [`eval/evaluate_agents.py`](eval/evaluate_agents.py),
+   literally named that in its own module docstring ("Lightweight agent
+   evaluation harness"). It doesn't call the LLM directly — it drives the
+   *whole stack above* (orchestrator → guardrails → agent harness → tools)
+   with a fixed list of test messages (`TEST_CASES`) and checks simple,
+   automatable assertions per case: was the message correctly blocked or
+   allowed by the guardrail, and does the reply contain an expected keyword.
+   It requires no paid service to run, with optional free LangSmith tracing
+   (§14) if you want to inspect each individual step of a run.
+
+The distinction in one line: #1 is what makes an agent *work* at all; #2 is
+what tells you whether it's *still working* after you change something.
+
+---
+
+## 7. The agentic design of this project
 
 This is a **multi-agent system with explicit (non-LLM) top-level routing**,
 not a single autonomous agent that decides everything itself. Concretely:
@@ -229,11 +319,12 @@ not a single autonomous agent that decides everything itself. Concretely:
    [`agents/orchestrator.py`](agents/orchestrator.py)). There's no
    "supervisor LLM" guessing intent between agents — that's a deliberate
    simplification that removes a whole class of routing mistakes.
-2. **Each domain agent is a ReAct tool-calling agent** (§4), scoped to a
-   narrow toolset and a task-specific system prompt. This is the
-   "agents as specialists" pattern: the supermarket agent only knows about
-   cart/menu/order tools, the QA agent only knows about document/web search,
-   etc. None of them can call another agent's tools.
+2. **Each domain agent is a ReAct tool-calling agent** (§5), run through the
+   shared agent harness (§6), scoped to a narrow toolset and a
+   task-specific system prompt. This is the "agents as specialists" pattern:
+   the supermarket agent only knows about cart/menu/order tools, the QA
+   agent only knows about document/web search, etc. None of them can call
+   another agent's tools.
 3. **A lightweight guardrail "agent" gates all of them.** `check_guardrails`
    in [`agents/guardrails.py`](agents/guardrails.py) is itself a tiny
    two-stage classifier (regex, then one LLM call asking "SAFE or UNSAFE") —
@@ -249,12 +340,12 @@ not a single autonomous agent that decides everything itself. Concretely:
 |---|---|---|---|
 | Supermarket | [`agents/supermarket_agent.py`](agents/supermarket_agent.py) | `search_menu`, `list_categories`, `add_to_cart`, `view_cart`, `calculate_price`, `place_order` | On a successful order, auto-creates a Google Calendar "delivery arriving" reminder as a side effect |
 | Reminder | [`agents/reminder_agent.py`](agents/reminder_agent.py) | `add_reminder` | Prompt injects the current date/time so the LLM can resolve "tomorrow at 5pm" itself before calling the tool |
-| Weather | [`agents/weather_agent.py`](agents/weather_agent.py) | `get_weather` (via MCP, or direct LangChain tool as fallback) | Only agent that talks to a *separate process* for its tool (§6) |
+| Weather | [`agents/weather_agent.py`](agents/weather_agent.py) | `get_weather` (via MCP, or direct LangChain tool as fallback) | Only agent that talks to a *separate process* for its tool (§8) |
 | Q&A | [`agents/qa_agent.py`](agents/qa_agent.py) | `search_local_documents`, `search_web` | Explicit instruction to try local RAG first, web second, and to skip tools entirely for obvious trivia |
 
 ---
 
-## 6. MCP (Model Context Protocol)
+## 8. MCP (Model Context Protocol)
 
 **MCP** is an open protocol (originated by Anthropic) that standardizes how
 an LLM application talks to a *separate* process exposing tools/resources —
@@ -288,11 +379,11 @@ needed a separate process):
   slow to repeat on every chat message. It's fetched once per server process
   and reused; each individual tool *call* still opens its own short-lived
   MCP session under the hood, so this caching doesn't share state across
-  calls unsafely (see §9 for the full caching picture).
+  calls unsafely (see §11 for the full caching picture).
 
 ---
 
-## 7. RAG pipeline: loading, chunking, embeddings, retrieval
+## 9. RAG pipeline: loading, chunking, embeddings, retrieval
 
 The Q&A agent's `search_local_documents` tool
 ([`tools/qa_tools.py`](tools/qa_tools.py)) implements a classic
@@ -340,7 +431,7 @@ the chunk sizes above.
 built once from the embedded chunks and then **persisted to disk** at
 `vector_store/` via `save_local` / `load_local`, so the (relatively slow)
 embedding step only happens the first time, not on every process start (see
-§9 for why this matters for caching).
+§11 for why this matters for caching).
 
 **5. Retrieval** — `store.similarity_search(question, k=4)`: the question is
 embedded with the same model, and FAISS returns the **4 nearest chunks by
@@ -355,7 +446,7 @@ timeout so a hung web call never stalls the response.
 
 ---
 
-## 8. Search strategy — why not BM25 / hybrid search
+## 10. Search strategy — why not BM25 / hybrid search
 
 To be precise about what's actually implemented: **this project uses plain
 dense-vector similarity search only** — there is no BM25, no keyword/sparse
@@ -395,7 +486,7 @@ something this size of project currently needs.
 
 ---
 
-## 9. Caching techniques actually used in this project
+## 11. Caching techniques actually used in this project
 
 There is **no LLM response cache** (nothing like GPTCache or a
 prompt→response key-value cache) and **no external cache store** (no Redis,
@@ -421,7 +512,7 @@ personalized to the conversation.
 
 ---
 
-## 10. Guardrails (safety layer)
+## 12. Guardrails (safety layer)
 
 [`agents/guardrails.py`](agents/guardrails.py) implements a **two-layer,
 both-must-pass** safety check, run once in the orchestrator before any agent
@@ -444,7 +535,7 @@ tool ever runs.
 
 ---
 
-## 11. Conversation memory
+## 13. Conversation memory
 
 [`agents/memory.py`](agents/memory.py) is a deliberately simple **in-process,
 per-session, per-agent** message history: a nested dict
@@ -467,7 +558,7 @@ Notable design choices:
 
 ---
 
-## 12. Supporting pieces: Calendar OAuth, weather API, invoices, eval harness
+## 14. Supporting pieces: Calendar OAuth, weather API, invoices, eval harness
 
 - **Google Calendar integration** ([`tools/calendar_tools.py`](tools/calendar_tools.py))
   uses the standard OAuth2 **"installed app" flow**: on first use,
@@ -485,24 +576,26 @@ Notable design choices:
   receipt for a placed order using `reportlab`, served as a downloadable
   response from `/api/supermarket/invoice/pdf`.
 - **Evaluation harness** ([`eval/evaluate_agents.py`](eval/evaluate_agents.py))
-  is a small, fully local/free regression check: it runs a fixed set of
-  test messages through the real orchestrator and asserts simple things
-  (expected keyword present, guardrail blocked/allowed correctly). If
-  `LANGCHAIN_API_KEY` + `LANGCHAIN_TRACING_V2=true` are set, the same runs
-  are also traced for free on LangSmith so each step (tool calls, retries,
-  latencies) can be inspected in their UI — but tracing is optional and
-  nothing else in the app depends on it.
+  — see §6 for what a harness is generally; this is a small, fully
+  local/free regression check: it runs a fixed set of test messages through
+  the real orchestrator and asserts simple things (expected keyword present,
+  guardrail blocked/allowed correctly). If `LANGCHAIN_API_KEY` +
+  `LANGCHAIN_TRACING_V2=true` are set, the same runs are also traced for
+  free on LangSmith so each step (tool calls, retries, latencies) can be
+  inspected in their UI — but tracing is optional and nothing else in the
+  app depends on it.
 
 ---
 
-## 13. Tech stack reference
+## 15. Tech stack reference
 
 | Layer | Choice | Why (as used here) |
 |---|---|---|
 | Web framework | Flask + Flask-CORS | Small, simple JSON API + server-rendered chat page |
-| LLM orchestration | LangChain + LangGraph (`create_react_agent`) | Tool-calling agents with a real reasoning/acting loop (§3, §4) |
-| LLM providers | OpenRouter *or* Google Gemini (user's choice via `.env`) | Both have usable free tiers, no paid dependency required |
-| Agent-to-tool protocol (weather) | MCP (`mcp`, `langchain-mcp-adapters`) | Demonstrates the MCP client/server pattern (§6) |
+| LLM | OpenRouter *or* Google Gemini free-tier models (user's choice via `.env`) | Free to run, provider-agnostic via one `get_llm()` factory (§3) |
+| LLM orchestration | LangChain + LangGraph (`create_react_agent`) | Tool-calling agents with a real reasoning/acting loop (§4, §5) |
+| Agent harness | `agent_factory.run_agent()` (custom, on top of LangGraph) + `eval/evaluate_agents.py` | Shared runtime loop for all 4 agents, plus a regression-check harness (§6) |
+| Agent-to-tool protocol (weather) | MCP (`mcp`, `langchain-mcp-adapters`) | Demonstrates the MCP client/server pattern (§8) |
 | Embeddings | `sentence-transformers/all-MiniLM-L6-v2` via `langchain-huggingface` | Free, local, fast, good for short-passage semantic search |
 | Vector store | FAISS (`faiss-cpu`) | Free, local, no server to run, persists to disk |
 | Document parsing | `pypdf`, `python-docx`, `python-pptx` | One loader per format actually present in `data/` |
@@ -512,22 +605,22 @@ Notable design choices:
 
 ---
 
-## 14. Possible future improvements
+## 16. Possible future improvements
 
 These are explicitly **not implemented** today — listed here so the gap is a
 documented decision, not an oversight:
 
 - **Hybrid search / re-ranking** for the RAG pipeline (BM25 + dense, fused or
   re-ranked) — would help once `data/` grows past a handful of short FAQ
-  documents, or needs exact-match recall on IDs/codes (§8).
+  documents, or needs exact-match recall on IDs/codes (§10).
 - **A real LLM response cache** (e.g. semantic caching of prompt→response
   pairs) — would cut latency/cost on repeated or near-duplicate questions;
-  currently every message gets a fresh model call (§9).
+  currently every message gets a fresh model call (§11).
 - **Persistent, cross-restart conversation memory** — swapping the in-memory
   dict in `agents/memory.py` for LangGraph's checkpointer backed by
   Redis/Postgres, so history survives a server restart or works across
-  multiple worker processes (§11).
+  multiple worker processes (§13).
 - **LLM-based (or hybrid) top-level routing** instead of the fixed menu
   choice — would allow free-text "I want to order milk" without the user
   first clicking a menu option, at the cost of routing accuracy risk that
-  the current explicit menu avoids entirely (§5).
+  the current explicit menu avoids entirely (§7).
