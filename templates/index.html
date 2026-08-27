@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Cleopatra Assistant</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <div class="container">
+    <h1>🤖 Cleopatra Assistant</h1>
+
+    <div id="main-menu" class="card">
+      <h2>What would you like to do?</h2>
+      <div id="menu-options" class="menu-options"></div>
+    </div>
+
+    <div id="chat-view" class="card hidden">
+      <div class="chat-header">
+        <span id="agent-title">Agent</span>
+        <button id="main-menu-btn">⬅ Main Menu</button>
+      </div>
+      <div id="chat-window" class="chat-window"></div>
+      <div class="chat-input-row">
+        <input id="chat-input" type="text" placeholder="Type your message..." autocomplete="off">
+        <button id="send-btn">Send</button>
+      </div>
+    </div>
+
+    <div id="store-view" class="hidden">
+      <div class="store-header">
+        <span>🛒 Supermarket</span>
+        <button id="store-main-menu-btn">⬅ Main Menu</button>
+      </div>
+
+      <div id="store-categories" class="store-categories"></div>
+
+      <div id="store-grid" class="store-grid"></div>
+    </div>
+  </div>
+
+  <div id="cart-bar" class="cart-bar hidden">
+    <span id="cart-summary">0 items · $0.00</span>
+    <button id="place-order-btn">Place Order</button>
+  </div>
+
+  <div id="order-modal" class="modal-overlay hidden">
+    <div class="modal card">
+      <h2>Checkout</h2>
+      <label>Delivery address</label>
+      <input id="order-address" type="text" placeholder="123 Main Street">
+      <div id="order-error" class="order-error hidden"></div>
+      <div class="modal-actions">
+        <button id="order-cancel-btn" class="secondary-btn">Cancel</button>
+        <button id="order-confirm-btn">Place Order</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="order-success-modal" class="modal-overlay hidden">
+    <div class="modal card invoice-modal">
+      <h2>✅ Order has been successfully placed!</h2>
+      <p id="order-success-calendar"></p>
+      <div class="invoice">
+        <div class="invoice-header">
+          <div>
+            <div class="invoice-title">Invoice</div>
+            <div id="invoice-order-id" class="invoice-meta"></div>
+            <div id="invoice-date" class="invoice-meta"></div>
+          </div>
+          <button id="download-invoice-btn" class="download-invoice-btn">⬇ Download Invoice</button>
+        </div>
+        <div id="invoice-address" class="invoice-meta"></div>
+        <table class="invoice-table">
+          <thead>
+            <tr><th>Item</th><th>Qty</th><th>Unit Price</th><th>Subtotal</th></tr>
+          </thead>
+          <tbody id="invoice-rows"></tbody>
+          <tfoot>
+            <tr><td colspan="3">Total</td><td id="invoice-total"></td></tr>
+          </tfoot>
+        </table>
+      </div>
+      <div class="modal-actions">
+        <button id="order-success-close-btn">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

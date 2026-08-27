@@ -1,0 +1,8 @@
+.env
+__pycache__/
+*.pyc
+vector_store/
+credentials/token.json
+credentials/credentials.json
+.venv/
+venv/

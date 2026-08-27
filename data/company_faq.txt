@@ -1,0 +1,23 @@
+FreshCart Supermarket - Frequently Asked Questions
+
+Q: What are your delivery hours?
+A: FreshCart delivers every day from 7 AM to 11 PM. Standard delivery time is
+approximately 30 minutes from order placement within city limits.
+
+Q: What payment methods are accepted?
+A: We accept credit/debit cards, UPI, and cash on delivery.
+
+Q: Can I cancel my order?
+A: Orders can be cancelled within 5 minutes of placement by contacting support.
+
+Q: Do you offer organic produce?
+A: Yes, select fruits and vegetables are available in an organic range,
+clearly marked in the app.
+
+Q: What is the minimum order value?
+A: There is no minimum order value, but orders under $10 include a small
+delivery fee of $1.50.
+
+Q: How do I request a refund?
+A: Refunds for damaged or missing items are processed within 3-5 business
+days after the issue is reported through the Help section.
