@@ -274,3 +274,4 @@ inspect every LLM/tool call in a web UI:
 - **Weather agent falls back from MCP** - check the terminal log; the plain
   tool fallback still returns real weather, just not via MCP that particular
   request.
+
